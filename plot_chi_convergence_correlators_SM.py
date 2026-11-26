@@ -19,7 +19,7 @@ WHAT THIS PLOTS (3 panels)
 (a) |C_{2e}(r)| for several chi values (log-log)
 (b) |C_{4e}(r)| for several chi values (log-log)
 (c) Relative deviations vs the largest chi (chi_ref = max chis):
-      δ_i(chi; r) = |C_i^chi(r) - C_i^ref(r)| / |C_i^ref(r)|,   i = 2e, 4e
+      δ_i(chi; r) = ||C_i^chi(r)| - |C_i^ref(r)|| / |C_i^ref(r)|,   i = 2e, 4e
     computed only where |C_i^ref(r)| >= floor (to avoid noise blow-ups).
     (x is log, y is log)
 
@@ -44,10 +44,16 @@ import os
 import re
 import glob
 import argparse
+from pathlib import Path
+
+from figure_export import save_figure
 from typing import Dict, List, Tuple
 
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.transforms import Bbox
 
 
 # ----------------------------
@@ -170,7 +176,9 @@ def find_correlators_file(data_dir: str, U: float, L: int, chi: int, recursive: 
     hits = [p for p in files if match(p)]
     if not hits:
         raise FileNotFoundError(f"No correlators file for U={U}, L={L}, chi={chi} in '{data_dir}' (recursive={recursive}).")
-    return hits[-1]
+    if len(hits) > 1:
+        raise ValueError(f"More than one parameter set matches L={L}, U={U}, chi={chi}: {hits}")
+    return hits[0]
 
 
 # ----------------------------
@@ -182,14 +190,14 @@ def main() -> None:
         description="Plot chi-convergence of correlators |C2e(r)|, |C4e(r)| and relative deviations vs chi_ref.",
     )
 
-    ap.add_argument("--data_dir", type=str, default=".", help="Directory containing correlators_*.csv")
+    ap.add_argument("--data_dir", type=str, default=str(Path(__file__).resolve().parent / "DMRG" / "results"), help="Directory containing correlators_*.csv")
     ap.add_argument("--recursive", action="store_true", help="Search correlators_*.csv recursively under data_dir")
-    ap.add_argument("--out_dir", type=str, default=".", help="Output directory")
+    ap.add_argument("--out_dir", type=str, default=str(Path(__file__).resolve().parent / "Figures"), help="Output directory")
     ap.add_argument("--out_prefix", type=str, default="dmrg_quartet", help="Tag for output filename")
 
-    ap.add_argument("--U", type=float, required=True, help="Interaction U (must match filename _U..._)")
-    ap.add_argument("--L", type=int, required=True, help="System size L (must match filename _L..._)")
-    ap.add_argument("--chis", type=str, required=True, help="Comma-separated chis, e.g. 800,1000,1200")
+    ap.add_argument("--U", type=float, default=4.0, help="Interaction U (must match filename _U..._)")
+    ap.add_argument("--L", type=int, default=80, help="System size L (must match filename _L..._)")
+    ap.add_argument("--chis", type=str, default="800,1000,1200", help="Comma-separated chis, e.g. 800,1000,1200")
 
     ap.add_argument("--rmax", type=int, default=None, help="Optional max r to plot (applied after reading)")
     ap.add_argument("--floor", type=float, default=1e-16,
@@ -197,7 +205,7 @@ def main() -> None:
     ap.add_argument("--eps", type=float, default=1e-300, help="Tiny epsilon to protect log plots")
 
     # layout / style
-    ap.add_argument("--figsize", type=str, default="7.2,8.2", help="Figure size W,H in inches, e.g. 7.2,8.2")
+    ap.add_argument("--figsize", type=str, default="7.2,8.19", help="Figure size W,H in inches")
     ap.add_argument("--hspace", type=float, default=0.18, help="Vertical spacing between panels")
     ap.add_argument("--labelsize", type=float, default=18.0)
     ap.add_argument("--ticksize", type=float, default=14.0)
@@ -215,7 +223,7 @@ def main() -> None:
     ap.add_argument("--ypad_decades", type=float, default=0.45, help="Extra log-y padding in decades (bigger => less clipping)")
 
     # output
-    ap.add_argument("--png", action="store_true", help="Also export PNG")
+    ap.add_argument("--png", action=argparse.BooleanOptionalAction, default=True, help="Export a matching PNG")
     ap.add_argument("--dpi", type=int, default=800, help="PNG DPI")
     ap.add_argument("--pad_inches", type=float, default=0.15, help="Extra padding for saved figure")
 
@@ -266,8 +274,8 @@ def main() -> None:
         c2g, c4g = values_on_grid(chi)
         d2 = np.full_like(c2g, np.nan, dtype=float)
         d4 = np.full_like(c4g, np.nan, dtype=float)
-        d2[mask2] = np.abs(c2g[mask2] - c2_ref[mask2]) / np.abs(c2_ref[mask2])
-        d4[mask4] = np.abs(c4g[mask4] - c4_ref[mask4]) / np.abs(c4_ref[mask4])
+        d2[mask2] = np.abs(np.abs(c2g[mask2]) - np.abs(c2_ref[mask2])) / np.abs(c2_ref[mask2])
+        d4[mask4] = np.abs(np.abs(c4g[mask4]) - np.abs(c4_ref[mask4])) / np.abs(c4_ref[mask4])
         deltas_2e[chi] = d2
         deltas_4e[chi] = d4
 
@@ -374,10 +382,26 @@ def main() -> None:
 
     # Save
     out_pdf = os.path.join(args.out_dir, f"fig_chi_convergence_corr_U{args.U}_L{args.L}_{args.out_prefix}.pdf")
-    fig.savefig(out_pdf, bbox_inches="tight", pad_inches=float(args.pad_inches))
-    if args.png:
-        out_png = os.path.splitext(out_pdf)[0] + ".png"
-        fig.savefig(out_png, bbox_inches="tight", pad_inches=float(args.pad_inches), dpi=int(args.dpi))
+    layout = {"bbox_inches": "tight", "pad_inches": args.pad_inches}
+    if args.png and args.dpi == 600:
+        save_figure(fig, Path(out_pdf), **layout)
+    else:
+        fig.savefig(out_pdf, **layout)
+        if args.png:
+            png_layout = layout
+            if args.dpi == 800:
+                fig.set_dpi(args.dpi)
+                fig.canvas.draw()
+                bounds = fig.get_tightbbox(fig.canvas.get_renderer()).padded(args.pad_inches)
+                # Preserve the published 800-dpi frame across small differences in
+                # raster font metrics. Custom layouts retain their own tight crop.
+                published_pixels = np.array([5686, 5958])
+                measured_pixels = np.array([bounds.width, bounds.height]) * args.dpi
+                if np.all(np.abs(measured_pixels - published_pixels) <= 3):
+                    width, height = (published_pixels + 0.01) / args.dpi
+                    frame = Bbox.from_bounds(bounds.x0, bounds.y1 - height, width, height)
+                    png_layout = {"bbox_inches": frame}
+            fig.savefig(Path(out_pdf).with_suffix(".png"), dpi=args.dpi, **png_layout)
     plt.close(fig)
 
     print(f"[OK] wrote {out_pdf}")

@@ -1,6 +1,6 @@
 # High-definition generator for:
 #   • Fig. 1: BdG quasiparticle gap map Egap(kx,ky)
-#   • Fig. 2: Quaternion/Quartet vortex maps |Q(r)| and arg Q(r)
+#   • Prescribed quartet vortex maps |Q(r)| and arg Q(r)
 #
 # This script is intended for paper-quality figure regeneration:
 #   - Consistent typography across the manuscript figures (STIX fonts, LaTeX-like math)
@@ -9,25 +9,20 @@
 #
 # Units / conventions:
 #   - Fig. 1: the plotted excitation energy is E_gap/t; the CSV stores E_gap.
-#   - Fig. 2: spatial coordinates are lattice units x/a, y/a with a=1 in the plots
+#   - Vortex coordinates are in lattice units x/a, y/a with a=1 in the plots
 #            (the internal grid is an N×N lattice of points)
 #
-# Outputs created in the current directory:
-#   Fig. 1:
-#     - fig1_bdg_gapmap_nt_hd.png
-#     - fig1_bdg_gapmap_nt_hd.pdf
-#     - fig1_bdg_gapmap_nt_hd.csv     (columns: kx, ky, Egap)
-#   Fig. 2:
-#     - fig2_Q_mag_nt_cb_hd.png/.pdf  (amplitude panel)
-#     - fig2_Q_phase_nt_cb_hd.png/.pdf (phase panel)
-#     - fig2_Q_mag_nt_cb_hd.csv       (columns: x, y, Q_mag; x,y are grid indices)
-#     - fig2_Q_phase_nt_cb_hd.csv     (columns: x, y, Q_phase; x,y are grid indices)
+# PNG and PDF figures are written to Figures/. The corresponding CSVs are
+# written to results/bulk/ (kx, ky, Egap) and results/vortex/ (x, y, Q_mag
+# or Q_phase). Use --out-dir and --results-dir to set other destinations.
 
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
 import argparse
 from pathlib import Path
+
+from rashba_model import bulk_bdg
 
 # ------------------------- Global plot style (PRB-friendly) -------------------------
 # Keep all figures visually consistent (fonts, tick sizes, etc.).
@@ -58,40 +53,11 @@ plt.rcParams.update({
     "axes.grid": False,
 })
 
-# Output directory (current working directory by default)
-outdir = Path(".")
+REPO_ROOT = Path(__file__).resolve().parent
 
 # =============================================================================
 # Figure 1: BdG gap map Egap(kx,ky)
 # =============================================================================
-def bulk_bdg(kx, ky, t=1.0, mu=-2.0, alpha=0.6, Delta_s=0.25, Delta_t=0.35):
-    """Return the full 4×4 BdG matrix in the Kramers-hole basis.
-
-    Momentum arrays broadcast; the last two output axes are Nambu × spin.
-    For the real, time-reversal-invariant parameters used here,
-    H' = [[h(k), M(k)], [M(k), -h(k)]], with
-    h = xi I + alpha (sin(ky) sigma_x - sin(kx) sigma_y),
-    M = Delta_s I + Delta_t (sin(kx) sigma_x + sin(ky) sigma_y).
-    The conventional pairing matrix is Delta = M i sigma_y.
-    """
-    kx, ky = np.broadcast_arrays(kx, ky)
-    sx = np.array([[0, 1], [1, 0]], dtype=complex)
-    sy = np.array([[0, -1j], [1j, 0]], dtype=complex)
-    xi = -2.0 * t * (np.cos(kx) + np.cos(ky)) - mu
-    h = (xi[..., None, None] * np.eye(2)
-         + alpha * (np.sin(ky)[..., None, None] * sx
-                    - np.sin(kx)[..., None, None] * sy))
-    pairing = (Delta_s * np.eye(2)
-               + Delta_t * (np.sin(kx)[..., None, None] * sx
-                            + np.sin(ky)[..., None, None] * sy))
-    H = np.empty(kx.shape + (4, 4), dtype=complex)
-    H[..., :2, :2] = h
-    H[..., :2, 2:] = pairing
-    H[..., 2:, :2] = pairing
-    H[..., 2:, 2:] = -h
-    return H
-
-
 def make_fig1_bdg_gap_hd(
     Nk: int = 501,
     t: float = 1.0,
@@ -99,6 +65,9 @@ def make_fig1_bdg_gap_hd(
     alpha: float = 0.6,
     Delta_s: float = 0.25,
     Delta_t: float = 0.35,
+    *,
+    figure_dir: Path = REPO_ROOT / "Figures",
+    results_dir: Path = REPO_ROOT / "results",
 ):
     """
     Generate Fig. 1 from the eigenvalues of the full spinful BdG matrix.
@@ -123,6 +92,11 @@ def make_fig1_bdg_gap_hd(
     """
     if t <= 0:
         raise ValueError("t must be positive for the E_gap/t color scale")
+    figure_dir = Path(figure_dir)
+    data_dir = Path(results_dir) / "bulk"
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
     # Build the k-grid
     kx = np.linspace(-np.pi, np.pi, Nk)
     ky = np.linspace(-np.pi, np.pi, Nk)
@@ -137,7 +111,7 @@ def make_fig1_bdg_gap_hd(
         "kx": KX.ravel(),
         "ky": KY.ravel(),
         "Egap": Egap.ravel()
-    }).to_csv(outdir / "fig1_bdg_gapmap_nt_hd.csv", index=False)
+    }).to_csv(data_dir / "fig1_bdg_gapmap_nt_hd.csv", index=False)
 
     # ------------------------- Plot -------------------------
     fig = plt.figure(figsize=(7.6, 6.6))  # scales well in PRB after LaTeX inclusion
@@ -160,8 +134,8 @@ def make_fig1_bdg_gap_hd(
     cbar.ax.tick_params(labelsize=16)
 
     # Save as PNG (raster) and PDF (vector)
-    fig.savefig(outdir / "fig1_bdg_gapmap_nt_hd.png", bbox_inches="tight", pad_inches=0.02)
-    fig.savefig(outdir / "fig1_bdg_gapmap_nt_hd.pdf", bbox_inches="tight", pad_inches=0.02)
+    fig.savefig(figure_dir / "fig1_bdg_gapmap_nt_hd.png", bbox_inches="tight", pad_inches=0.02)
+    fig.savefig(figure_dir / "fig1_bdg_gapmap_nt_hd.pdf", bbox_inches="tight", pad_inches=0.02)
     plt.close(fig)
     print(f"Fig. 1: minimum E_gap/t on the {Nk}×{Nk} mesh = {Egap.min() / t:.8f}")
 
@@ -233,7 +207,7 @@ def _vortex_fields(
 
 
 # =============================================================================
-# Figure 2: Vortex amplitude and phase maps
+# Vortex amplitude and phase maps
 # =============================================================================
 def make_fig2_vortex_maps_hd(
     N: int = 256,
@@ -243,9 +217,12 @@ def make_fig2_vortex_maps_hd(
     a: float = 1.0,
     cmap_mag=None,
     cmap_phase=None,
+    *,
+    figure_dir: Path = REPO_ROOT / "Figures",
+    results_dir: Path = REPO_ROOT / "results",
 ):
     """
-    Generate Fig. 2:
+    Generate the two vortex maps:
       (a) amplitude map |Q(r)|
       (b) phase map arg Q(r)
 
@@ -263,16 +240,21 @@ def make_fig2_vortex_maps_hd(
     fig2_Q_mag_nt_cb_hd.png/.pdf + fig2_Q_mag_nt_cb_hd.csv
     fig2_Q_phase_nt_cb_hd.png/.pdf + fig2_Q_phase_nt_cb_hd.csv
     """
+    figure_dir = Path(figure_dir)
+    data_dir = Path(results_dir) / "vortex"
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
     # Generate vortex fields
     Q_mag, Q_phase = _vortex_fields(N=N, center=tuple(center), Q0=Q0, xi=xi, a=a)
 
     # ------------------------- Save raw data -------------------------
     yy, xx = np.mgrid[0:N, 0:N]
     pd.DataFrame({"x": xx.ravel(), "y": yy.ravel(), "Q_mag": Q_mag.ravel()}).to_csv(
-        outdir / "fig2_Q_mag_nt_cb_hd.csv", index=False
+        data_dir / "fig2_Q_mag_nt_cb_hd.csv", index=False
     )
     pd.DataFrame({"x": xx.ravel(), "y": yy.ravel(), "Q_phase": Q_phase.ravel()}).to_csv(
-        outdir / "fig2_Q_phase_nt_cb_hd.csv", index=False
+        data_dir / "fig2_Q_phase_nt_cb_hd.csv", index=False
     )
 
     # Image extent in physical units (0..(N-1)*a). Since axes are x/a, y/a, this is natural.
@@ -303,8 +285,8 @@ def make_fig2_vortex_maps_hd(
     cbarA.set_label(r"$|Q(\mathbf{r})|$ (arb.~units)")
     cbarA.ax.tick_params(labelsize=16)
 
-    figA.savefig(outdir / "fig2_Q_mag_nt_cb_hd.png", bbox_inches="tight", pad_inches=0.02)
-    figA.savefig(outdir / "fig2_Q_mag_nt_cb_hd.pdf", bbox_inches="tight", pad_inches=0.02)
+    figA.savefig(figure_dir / "fig2_Q_mag_nt_cb_hd.png", bbox_inches="tight", pad_inches=0.02)
+    figA.savefig(figure_dir / "fig2_Q_mag_nt_cb_hd.pdf", bbox_inches="tight", pad_inches=0.02)
     plt.close(figA)
 
     # ---------- Panel B: arg Q(r) ----------
@@ -338,8 +320,8 @@ def make_fig2_vortex_maps_hd(
     cbarB.set_label(r"$\arg Q(\mathbf{r})$ (rad)")
     cbarB.ax.tick_params(labelsize=16)
 
-    figB.savefig(outdir / "fig2_Q_phase_nt_cb_hd.png", bbox_inches="tight", pad_inches=0.02)
-    figB.savefig(outdir / "fig2_Q_phase_nt_cb_hd.pdf", bbox_inches="tight", pad_inches=0.02)
+    figB.savefig(figure_dir / "fig2_Q_phase_nt_cb_hd.png", bbox_inches="tight", pad_inches=0.02)
+    figB.savefig(figure_dir / "fig2_Q_phase_nt_cb_hd.pdf", bbox_inches="tight", pad_inches=0.02)
     plt.close(figB)
 
 
@@ -348,12 +330,14 @@ def make_fig2_vortex_maps_hd(
 # =============================================================================
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate the BdG gap and prescribed vortex maps.")
-    parser.add_argument("--figure", choices=("1", "2", "both"), default="both")
-    parser.add_argument("--out-dir", type=Path, default=Path("."))
+    parser.add_argument("--figure", choices=("gap", "vortex", "both", "1", "2"), default="both",
+                        help="Select the gap, vortex, or both (1 and 2 are also accepted).")
+    parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "Figures",
+                        help="Directory for PNG and PDF figures.")
+    parser.add_argument("--results-dir", type=Path, default=REPO_ROOT / "results",
+                        help="Parent directory for the bulk and vortex CSV subdirectories.")
     args = parser.parse_args()
-    outdir = args.out_dir
-    outdir.mkdir(parents=True, exist_ok=True)
-    if args.figure in ("1", "both"):
-        make_fig1_bdg_gap_hd()
-    if args.figure in ("2", "both"):
-        make_fig2_vortex_maps_hd(N=256, center=(0.50, 0.56), Q0=0.42, xi=8.0, a=1.0)
+    if args.figure in ("gap", "1", "both"):
+        make_fig1_bdg_gap_hd(figure_dir=args.out_dir, results_dir=args.results_dir)
+    if args.figure in ("vortex", "2", "both"):
+        make_fig2_vortex_maps_hd(figure_dir=args.out_dir, results_dir=args.results_dir)
