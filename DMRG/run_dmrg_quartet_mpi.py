@@ -166,7 +166,11 @@ def mpi_setup():
         from mpi4py import MPI  # type: ignore
         comm = MPI.COMM_WORLD
         return comm, comm.Get_rank(), comm.Get_size()
-    except Exception:
+    except (ImportError, RuntimeError) as exc:
+        for var in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE"):
+            if int(os.environ.get(var, "1")) > 1:
+                raise RuntimeError("An MPI launch requires a working mpi4py installation.") from exc
+
         class DummyComm:
             def bcast(self, x, root=0): return x
             def Barrier(self): return None
@@ -624,7 +628,7 @@ def main():
     parser.add_argument("--t_perp", type=float, default=0.6, help="Rung hopping t_perp.")
     parser.add_argument("--U", type=float, default=2.5, help="Attraction strength (Hamiltonian uses -U n1 n2).")
     parser.add_argument("--mu", type=float, default=-1.2, help="Chemical potential.")
-    parser.add_argument("--J_pair", type=float, default=0.0, help="Unused (kept for naming compatibility).")
+    parser.add_argument("--J_pair", type=float, default=0.0, choices=[0.0], help="The deposited Hamiltonian has no pair-hopping term.")
 
     # scan controls
     parser.add_argument("--Ls", type=str, default=None, help="Comma-separated L list, e.g. '16,24,32,40'.")
@@ -692,6 +696,7 @@ def main():
         results.append(res)
 
     all_results = COMM.gather(results, root=0)
+    failed = False
 
     if RANK == 0:
         flat = [x for sub in all_results for x in sub]
@@ -704,10 +709,13 @@ def main():
             for r in ok[:10]:
                 print(f"  {r['base']}  E0={r['E0']:.10f}  S2e0={r['S2e0']:.3e}  S4e0={r['S4e0']:.3e}")
         if bad:
+            failed = True
             print("[MPI] Failures:")
             for r in bad:
                 print(f"  {r['base']}  error={r.get('error','?')}  log={r.get('log_path','?')}")
         print("=" * 80)
+    if COMM.bcast(failed, root=0):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
