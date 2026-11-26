@@ -1,0 +1,2 @@
+# Keep regenerated numerical tables available while focusing the default PR view on code.
+results/**/*.csv linguist-generated=true

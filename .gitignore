@@ -218,3 +218,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# macOS archive metadata
+.DS_Store
+__MACOSX/
+._*
+
+# Local DMRG reruns
+/runs/
