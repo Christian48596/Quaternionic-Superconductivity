@@ -1,18 +1,14 @@
 """Physical symmetry and analytic-limit checks for the figure Hamiltonians."""
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from numpy.testing import assert_allclose
 
-from make_fig1_fig2 import bulk_bdg
-from make_figS1_edge_spectrum_nt import build_blocks, make_strip_spectrum, strip_bdg
+from rashba_model import bulk_bdg
+from rashba_strip import boundary_weight, strip
+from rashba_wilson import sampled_flows
 
 
 SX = np.array([[0, 1], [1, 0]], dtype=complex)
@@ -66,37 +62,60 @@ class BulkTests(unittest.TestCase):
 
 
 class StripTests(unittest.TestCase):
-    def test_hermiticity_particle_hole_time_reversal_and_antisymmetry(self):
-        Ny = 4
-        C = np.kron(SX, np.eye(2 * Ny))
-        T = np.kron(np.eye(2 * Ny), 1j * SY)
-        for kx in (0.0, 0.71, -1.2):
-            with self.subTest(kx=kx):
-                H, Hminus = strip_bdg(kx, Ny), strip_bdg(-kx, Ny)
-                assert_allclose(H, H.conj().T, atol=1e-13)
-                assert_allclose(C @ H.conj() @ C.conj().T, -Hminus, atol=1e-13)
-                assert_allclose(T @ H.conj() @ T.conj().T, Hminus, atol=1e-13)
-                _, Delta = build_blocks(kx, Ny)
-                _, Delta_minus = build_blocks(-kx, Ny)
-                assert_allclose(Delta, -Delta_minus.T, atol=1e-13)
+    def test_strip_symmetries_and_periodic_reconstruction(self):
+        ny = 7
+        identity = np.eye(ny)
+        particle_hole = np.kron(identity, np.kron(SY, SY))
+        time_reversal = np.kron(identity, np.kron(np.eye(2), 1j * SY))
+        ky = 2 * np.pi * np.arange(ny) / ny
+        for delta_t in (0.35, 0.80):
+            for kx in (0.0, 0.71, -1.2):
+                with self.subTest(delta_t=delta_t, kx=kx):
+                    h = strip(kx, delta_t, ny)
+                    hminus = strip(-kx, delta_t, ny)
+                    assert_allclose(h, h.conj().T, atol=1e-13)
+                    assert_allclose(particle_hole @ h.conj() @ particle_hole.conj().T, -hminus,
+                                    atol=1e-13)
+                    assert_allclose(time_reversal @ h.conj() @ time_reversal.conj().T, hminus,
+                                    atol=1e-13)
+                    wrapped = strip(kx, delta_t, ny, periodic=True)
+                    expected = np.linalg.eigvalsh(bulk_bdg(kx, ky, Delta_t=delta_t))
+                    assert_allclose(np.linalg.eigvalsh(wrapped), np.sort(expected.ravel()), atol=1e-13)
 
     def test_open_chain_singlet_standing_waves(self):
-        Ny, kx = 5, 0.71
-        ky = np.pi * np.arange(1, Ny + 1) / (Ny + 1)
+        ny, kx = 5, 0.71
+        ky = np.pi * np.arange(1, ny + 1) / (ny + 1)
         xi = -2 * (np.cos(kx) + np.cos(ky)) + 2
-        E = np.sqrt(xi**2 + 0.25**2)
-        expected = np.sort(np.concatenate((-E, -E, E, E)))
-        assert_allclose(np.linalg.eigvalsh(strip_bdg(kx, Ny, alpha=0, Delta_t=0)),
-                        expected, atol=1e-13)
+        energies = np.sqrt(xi**2 + 0.25**2)
+        expected = np.sort(np.concatenate((-energies, -energies, energies, energies)))
+        measured = np.linalg.eigvalsh(strip(kx, 0, ny, alpha=0))
+        assert_allclose(measured, expected, atol=1e-13)
 
-    def test_csv_retains_energies_outside_plot_window(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("make_figS1_edge_spectrum_nt.save_hd", side_effect=lambda fig, _: plt.close(fig)):
-                make_strip_spectrum(Path(tmpdir), Ny=1, Nkx=3)
-            data = pd.read_csv(Path(tmpdir) / "figS1_edge_spectrum_nt_exact_hd.csv")
-        # For one y site at kx=-pi: xi=4, d=g=0, E=±sqrt(16+Delta_s^2).
-        E = np.sqrt(16 + 0.25**2)
-        assert_allclose(data.iloc[0, 1:].to_numpy(), [-E, -E, E, E], atol=1e-13)
+    def test_edge_weight_does_not_double_count_short_strips(self):
+        ny = 8
+        assert_allclose(boundary_weight(np.eye(4 * ny), ny), np.ones(4 * ny))
+
+
+class TopologyTests(unittest.TestCase):
+    def test_wilson_parities_with_random_occupied_gauges(self):
+        for delta_t, expected in ((0.35, 0), (0.80, 1)):
+            with self.subTest(delta_t=delta_t):
+                _, _, checks = sampled_flows(delta_t, 80, 41, np.random.default_rng(19))
+                _, _, crossings, parity, min_overlap, _, endpoint_split, gauge_error = checks
+                self.assertEqual(crossings, expected)
+                self.assertEqual(parity, expected)
+                self.assertGreater(min_overlap, 0.9)
+                self.assertLess(endpoint_split, 1e-10)
+                self.assertLess(gauge_error, 1e-10)
+
+    def test_strong_triplet_gap_and_nodal_interval_endpoints(self):
+        for kx, ky, delta_t, expected in (
+            (np.pi / 2, 0, 0.80, 0.15),
+            (np.pi / 3, np.pi / 3, np.sqrt(241 / 600), 0.0),
+            (np.pi / 2, 0, 0.65, 0.0),
+        ):
+            spectrum = np.linalg.eigvalsh(bulk_bdg(kx, ky, Delta_t=delta_t))
+            self.assertAlmostEqual(np.min(np.abs(spectrum)), expected, places=12)
 
 
 if __name__ == "__main__":
